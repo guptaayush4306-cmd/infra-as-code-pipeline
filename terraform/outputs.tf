@@ -1,14 +1,23 @@
-output "environment" {
-  description = "Current Terraform workspace"
-  value       = local.environment
+# ==========================================
+# ECR Outputs
+# ==========================================
+
+output "ecr_repository_url" {
+  description = "ECR repository URL"
+  value       = module.ecr.repository_url
 }
 
-output "name_prefix" {
-  description = "Resource naming prefix"
-  value       = local.name_prefix
+output "ecr_repository_name" {
+  description = "ECR repository name"
+  value       = module.ecr.repository_name
 }
 
-output "aws_region" {
-  description = "AWS deployment region"
-  value       = var.aws_region
+output "ecr_repository_arn" {
+  description = "ECR repository ARN"
+  value       = module.ecr.repository_arn
+}
+
+output "ecr_registry_id" {
+  description = "ECR registry ID"
+  value       = module.ecr.registry_id
 }

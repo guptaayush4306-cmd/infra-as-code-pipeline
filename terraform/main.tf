@@ -33,3 +33,16 @@ module "security" {
   vpc_id         = module.networking.vpc_id
   container_port = var.container_port
 }
+
+
+# ==========================================
+# ECR Module
+# ==========================================
+
+module "ecr" {
+  source = "./modules/ecr"
+
+  name_prefix          = local.name_prefix
+  image_tag_mutability = "IMMUTABLE"
+  scan_on_push         = true
+}
