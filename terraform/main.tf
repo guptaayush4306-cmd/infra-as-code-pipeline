@@ -1,4 +1,35 @@
+# ==========================================
+# Local Values
+# ==========================================
+
 locals {
   environment = terraform.workspace
   name_prefix = "${var.project_name}-${terraform.workspace}"
+}
+
+
+# ==========================================
+# Networking Module
+# ==========================================
+
+module "networking" {
+  source = "./modules/networking"
+
+  name_prefix        = local.name_prefix
+  vpc_cidr           = var.vpc_cidr
+  availability_zones = var.availability_zones
+  enable_nat_gateway = var.enable_nat_gateway
+}
+
+
+# ==========================================
+# Security Module
+# ==========================================
+
+module "security" {
+  source = "./modules/security"
+
+  name_prefix    = local.name_prefix
+  vpc_id         = module.networking.vpc_id
+  container_port = var.container_port
 }

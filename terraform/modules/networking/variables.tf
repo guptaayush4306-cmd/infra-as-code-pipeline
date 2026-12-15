@@ -11,11 +11,6 @@ variable "vpc_cidr" {
 variable "availability_zones" {
   description = "List of availability zones"
   type        = list(string)
-
-  validation {
-    condition     = length(distinct(var.availability_zones)) == 2 && length(var.availability_zones) == 2
-    error_message = "Provide exactly two different availability zones."
-  }
 }
 
 variable "enable_nat_gateway" {
