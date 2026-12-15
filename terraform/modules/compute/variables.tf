@@ -1,0 +1,48 @@
+variable "name_prefix" {
+  description = "Resource naming prefix"
+  type        = string
+}
+
+variable "environment" {
+  description = "Deployment environment"
+  type        = string
+}
+
+variable "ecr_repository_url" {
+  description = "ECR repository URL"
+  type        = string
+}
+
+variable "image_tag" {
+  description = "Docker image version"
+  type        = string
+  default     = "v1"
+}
+
+variable "container_port" {
+  description = "Application container port"
+  type        = number
+  default     = 8000
+}
+
+variable "task_cpu" {
+  description = "CPU units for ECS task"
+  type        = number
+  default     = 256
+}
+
+variable "task_memory" {
+  description = "Memory in MiB for ECS task"
+  type        = number
+  default     = 512
+}
+
+variable "ecs_execution_role_arn" {
+  description = "ECS task execution role ARN"
+  type        = string
+}
+
+variable "ecs_task_role_arn" {
+  description = "ECS application task role ARN"
+  type        = string
+}

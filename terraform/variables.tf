@@ -66,3 +66,24 @@ variable "container_port" {
   type        = number
   default     = 8000
 }
+# ==========================================
+# ECS Configuration
+# ==========================================
+
+variable "image_tag" {
+  description = "Docker image version"
+  type        = string
+  default     = "v1"
+}
+
+variable "task_cpu" {
+  description = "CPU units for ECS task"
+  type        = number
+  default     = 256
+}
+
+variable "task_memory" {
+  description = "Memory in MiB for ECS task"
+  type        = number
+  default     = 512
+}

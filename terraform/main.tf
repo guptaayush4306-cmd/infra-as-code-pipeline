@@ -46,3 +46,23 @@ module "ecr" {
   image_tag_mutability = "IMMUTABLE"
   scan_on_push         = true
 }
+# ==========================================
+# Compute Module
+# ==========================================
+
+module "compute" {
+  source = "./modules/compute"
+
+  name_prefix = local.name_prefix
+  environment = local.environment
+
+  ecr_repository_url = module.ecr.repository_url
+  image_tag          = var.image_tag
+
+  container_port = var.container_port
+  task_cpu       = var.task_cpu
+  task_memory    = var.task_memory
+
+  ecs_execution_role_arn = module.security.ecs_execution_role_arn
+  ecs_task_role_arn      = module.security.ecs_task_role_arn
+}
