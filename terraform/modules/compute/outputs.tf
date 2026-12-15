@@ -27,3 +27,26 @@ output "task_definition_revision" {
   description = "ECS Task Definition Revision"
   value       = aws_ecs_task_definition.app.revision
 }
+# ==========================================
+# ALB Outputs
+# ==========================================
+
+output "alb_dns_name" {
+  description = "Public DNS name of ALB"
+  value       = aws_lb.app.dns_name
+}
+
+output "alb_arn" {
+  description = "Application Load Balancer ARN"
+  value       = aws_lb.app.arn
+}
+
+output "target_group_arn" {
+  description = "Target Group ARN"
+  value       = aws_lb_target_group.app.arn
+}
+
+output "listener_arn" {
+  description = "HTTP Listener ARN"
+  value       = aws_lb_listener.http.arn
+}

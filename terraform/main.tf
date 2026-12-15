@@ -50,19 +50,38 @@ module "ecr" {
 # Compute Module
 # ==========================================
 
+# ==========================================
+# Compute Module
+# ==========================================
+
 module "compute" {
   source = "./modules/compute"
 
   name_prefix = local.name_prefix
   environment = local.environment
 
+  # ECR Configuration
+
   ecr_repository_url = module.ecr.repository_url
   image_tag          = var.image_tag
+
+  # Container Configuration
 
   container_port = var.container_port
   task_cpu       = var.task_cpu
   task_memory    = var.task_memory
 
+  # IAM Configuration
+
   ecs_execution_role_arn = module.security.ecs_execution_role_arn
   ecs_task_role_arn      = module.security.ecs_task_role_arn
+
+  # Networking Configuration
+
+  vpc_id            = module.networking.vpc_id
+  public_subnet_ids = module.networking.public_subnet_ids
+
+  # Security Group Configuration
+
+  alb_security_group_id = module.security.alb_security_group_id
 }

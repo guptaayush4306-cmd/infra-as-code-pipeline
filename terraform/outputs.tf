@@ -48,3 +48,26 @@ output "task_definition_family" {
 output "task_definition_revision" {
   value = module.compute.task_definition_revision
 }
+# ==========================================
+# ALB Outputs
+# ==========================================
+
+output "alb_dns_name" {
+  description = "ALB DNS name"
+  value       = module.compute.alb_dns_name
+}
+
+output "alb_arn" {
+  description = "Application Load Balancer ARN"
+  value       = module.compute.alb_arn
+}
+
+output "target_group_arn" {
+  description = "Target Group ARN"
+  value       = module.compute.target_group_arn
+}
+
+output "application_url" {
+  description = "Public application URL"
+  value       = "http://${module.compute.alb_dns_name}"
+}

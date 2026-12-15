@@ -46,3 +46,21 @@ variable "ecs_task_role_arn" {
   description = "ECS application task role ARN"
   type        = string
 }
+# ==========================================
+# ALB Configuration
+# ==========================================
+
+variable "vpc_id" {
+  description = "VPC ID from networking module"
+  type        = string
+}
+
+variable "public_subnet_ids" {
+  description = "Public subnet IDs for ALB"
+  type        = list(string)
+}
+
+variable "alb_security_group_id" {
+  description = "Security group ID for ALB"
+  type        = string
+}
