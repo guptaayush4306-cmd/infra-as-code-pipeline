@@ -115,3 +115,18 @@ output "autoscaling_max_capacity" {
 output "autoscaling_cpu_target" {
   value = var.cpu_target
 }
+# ==========================================
+# GitHub Actions OIDC Outputs
+# ==========================================
+
+output "github_actions_role_arn" {
+  description = "GitHub Actions IAM Role ARN"
+
+  value = module.security.github_actions_role_arn
+}
+
+output "github_actions_role_name" {
+  description = "GitHub Actions IAM Role Name"
+
+  value = module.security.github_actions_role_name
+}
