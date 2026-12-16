@@ -71,3 +71,26 @@ output "application_url" {
   description = "Public application URL"
   value       = "http://${module.compute.alb_dns_name}"
 }
+# ==========================================
+# ECS Service Outputs
+# ==========================================
+
+output "ecs_service_name" {
+  description = "ECS Service Name"
+  value       = module.compute.ecs_service_name
+}
+
+output "ecs_service_id" {
+  description = "ECS Service ID"
+  value       = module.compute.ecs_service_id
+}
+
+output "desired_count" {
+  description = "Desired ECS task count"
+  value       = module.compute.desired_count
+}
+
+output "nat_gateway_id" {
+  description = "NAT Gateway ID"
+  value       = module.networking.nat_gateway_id
+}

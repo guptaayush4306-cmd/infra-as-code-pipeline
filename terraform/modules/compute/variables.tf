@@ -64,3 +64,22 @@ variable "alb_security_group_id" {
   description = "Security group ID for ALB"
   type        = string
 }
+# ==========================================
+# ECS Service Configuration
+# ==========================================
+
+variable "private_subnet_ids" {
+  description = "Private subnet IDs for ECS tasks"
+  type        = list(string)
+}
+
+variable "ecs_security_group_id" {
+  description = "Security group ID for ECS tasks"
+  type        = string
+}
+
+variable "desired_count" {
+  description = "Desired number of ECS tasks"
+  type        = number
+  default     = 2
+}

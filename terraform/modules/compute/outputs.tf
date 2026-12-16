@@ -50,3 +50,21 @@ output "listener_arn" {
   description = "HTTP Listener ARN"
   value       = aws_lb_listener.http.arn
 }
+# ==========================================
+# ECS Service Outputs
+# ==========================================
+
+output "ecs_service_name" {
+  description = "ECS Service Name"
+  value       = aws_ecs_service.app.name
+}
+
+output "ecs_service_id" {
+  description = "ECS Service ID"
+  value       = aws_ecs_service.app.id
+}
+
+output "desired_count" {
+  description = "Desired number of ECS tasks"
+  value       = aws_ecs_service.app.desired_count
+}

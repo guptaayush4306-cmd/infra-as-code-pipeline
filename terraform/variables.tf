@@ -1,17 +1,8 @@
-# ==========================================
-# AWS Region
-# ==========================================
-
 variable "aws_region" {
   description = "AWS deployment region"
   type        = string
   default     = "ap-south-1"
 }
-
-
-# ==========================================
-# Project Name
-# ==========================================
 
 variable "project_name" {
   description = "Name of the project"
@@ -19,21 +10,11 @@ variable "project_name" {
   default     = "cloudshop"
 }
 
-
-# ==========================================
-# VPC Configuration
-# ==========================================
-
 variable "vpc_cidr" {
   description = "CIDR block for VPC"
   type        = string
   default     = "10.0.0.0/16"
 }
-
-
-# ==========================================
-# Availability Zones
-# ==========================================
 
 variable "availability_zones" {
   description = "Availability zones for networking"
@@ -45,30 +26,17 @@ variable "availability_zones" {
   ]
 }
 
-
-# ==========================================
-# NAT Gateway Configuration
-# ==========================================
-
 variable "enable_nat_gateway" {
-  description = "Enable NAT Gateway for private subnets"
+  description = "Enable NAT Gateway"
   type        = bool
   default     = false
 }
-
-
-# ==========================================
-# Application Container Port
-# ==========================================
 
 variable "container_port" {
   description = "FastAPI application container port"
   type        = number
   default     = 8000
 }
-# ==========================================
-# ECS Configuration
-# ==========================================
 
 variable "image_tag" {
   description = "Docker image version"
@@ -86,4 +54,10 @@ variable "task_memory" {
   description = "Memory in MiB for ECS task"
   type        = number
   default     = 512
+}
+
+variable "desired_count" {
+  description = "Number of ECS tasks to maintain"
+  type        = number
+  default     = 2
 }
