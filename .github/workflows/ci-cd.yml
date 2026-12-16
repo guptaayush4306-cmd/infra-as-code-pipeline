@@ -241,3 +241,222 @@ jobs:
             --image-ids imageTag="$GITHUB_SHA" \
             --query 'imageDetails[0].[imageTags,imageDigest]' \
             --output json
+              # ==========================================
+  # JOB 6 - Automatic ECS Deployment
+  # ==========================================
+
+  ecs-deploy:
+    name: Deploy to ECS Fargate
+    runs-on: ubuntu-latest
+
+    needs: ecr-push
+
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    permissions:
+      id-token: write
+      contents: read
+
+    concurrency:
+      group: cloudshop-dev-deployment
+      cancel-in-progress: false
+
+    env:
+      ECS_CLUSTER: cloudshop-dev-cluster
+      ECS_SERVICE: cloudshop-dev-service
+      CONTAINER_NAME: cloudshop-dev-container
+      IMAGE_URI: ${{ needs.ecr-push.outputs.image_uri }}
+
+    steps:
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: CloudShopECSDeployment
+
+      - name: Verify AWS Authentication
+        run: aws sts get-caller-identity
+
+      - name: Get Current Task Definition
+        id: current-task
+        run: |
+          set -euo pipefail
+
+          CURRENT_TASK=$(aws ecs describe-services \
+            --cluster "$ECS_CLUSTER" \
+            --services "$ECS_SERVICE" \
+            --query 'services[0].taskDefinition' \
+            --output text)
+
+          test "$CURRENT_TASK" != "None"
+
+          echo "Current revision: $CURRENT_TASK"
+
+          echo "previous_task=$CURRENT_TASK" >> "$GITHUB_OUTPUT"
+
+          aws ecs describe-task-definition \
+            --task-definition "$CURRENT_TASK" \
+            --query taskDefinition \
+            --output json > task-definition.json
+
+      - name: Update Docker Image and Application Version
+        run: |
+          set -euo pipefail
+
+          test -n "$IMAGE_URI"
+
+          jq -e --arg NAME "$CONTAINER_NAME" \
+            'any(.containerDefinitions[]; .name == $NAME)' \
+            task-definition.json
+
+          jq \
+            --arg IMAGE "$IMAGE_URI" \
+            --arg VERSION "$GITHUB_SHA" \
+            --arg NAME "$CONTAINER_NAME" \
+            '
+            .containerDefinitions |= map(
+              if .name == $NAME then
+                .image = $IMAGE |
+                .environment = (
+                  ((.environment // []) |
+                  map(select(.name != "APP_VERSION"))) +
+                  [{"name":"APP_VERSION","value":$VERSION}]
+                )
+              else
+                .
+              end
+            )
+            |
+            del(
+              .taskDefinitionArn,
+              .revision,
+              .status,
+              .requiresAttributes,
+              .compatibilities,
+              .registeredAt,
+              .registeredBy,
+              .deregisteredAt
+            )
+            ' task-definition.json > new-task-definition.json
+
+      - name: Register New Task Definition
+        id: register-task
+        run: |
+          set -euo pipefail
+
+          NEW_TASK=$(aws ecs register-task-definition \
+            --cli-input-json file://new-task-definition.json \
+            --query 'taskDefinition.taskDefinitionArn' \
+            --output text)
+
+          echo "New revision: $NEW_TASK"
+
+          echo "new_task=$NEW_TASK" >> "$GITHUB_OUTPUT"
+
+      - name: Update ECS Service
+        id: update-service
+        env:
+          NEW_TASK: ${{ steps.register-task.outputs.new_task }}
+        run: |
+          aws ecs update-service \
+            --cluster "$ECS_CLUSTER" \
+            --service "$ECS_SERVICE" \
+            --task-definition "$NEW_TASK" \
+            --query 'service.taskDefinition' \
+            --output text
+
+      - name: Verify Deployment
+        id: verify-deployment
+        env:
+          NEW_TASK: ${{ steps.register-task.outputs.new_task }}
+        run: |
+          set -euo pipefail
+
+          for attempt in {1..30}; do
+
+            SERVICE=$(aws ecs describe-services \
+              --cluster "$ECS_CLUSTER" \
+              --services "$ECS_SERVICE" \
+              --query 'services[0]' \
+              --output json)
+
+            ACTIVE_TASK=$(echo "$SERVICE" | jq -r '.taskDefinition')
+
+            ROLLOUT=$(echo "$SERVICE" | jq -r \
+              '.deployments[] | select(.status=="PRIMARY") | .rolloutState')
+
+            RUNNING=$(echo "$SERVICE" | jq -r '.runningCount')
+            DESIRED=$(echo "$SERVICE" | jq -r '.desiredCount')
+
+            echo "Attempt: $attempt"
+            echo "Running: $RUNNING / $DESIRED"
+            echo "Rollout: $ROLLOUT"
+
+            if [ "$ACTIVE_TASK" != "$NEW_TASK" ]; then
+              echo "ECS is no longer targeting the new revision"
+              exit 1
+            fi
+
+            if [ "$ROLLOUT" = "FAILED" ]; then
+              echo "Deployment failed"
+              exit 1
+            fi
+
+            if [ "$ROLLOUT" = "COMPLETED" ] &&
+               [ "$RUNNING" = "$DESIRED" ] &&
+               [ "$RUNNING" -gt 0 ]; then
+
+              echo "Deployment successful"
+              exit 0
+
+            fi
+
+            sleep 10
+
+          done
+
+          echo "Deployment verification timed out"
+          exit 1
+
+      - name: Rollback Failed Deployment
+        if: failure() && steps.update-service.outcome == 'success'
+        env:
+          PREVIOUS_TASK: ${{ steps.current-task.outputs.previous_task }}
+          NEW_TASK: ${{ steps.register-task.outputs.new_task }}
+        run: |
+          set -euo pipefail
+
+          ACTIVE_TASK=$(aws ecs describe-services \
+            --cluster "$ECS_CLUSTER" \
+            --services "$ECS_SERVICE" \
+            --query 'services[0].taskDefinition' \
+            --output text)
+
+          if [ "$ACTIVE_TASK" = "$NEW_TASK" ]; then
+
+            echo "Restoring previous task definition"
+
+            aws ecs update-service \
+              --cluster "$ECS_CLUSTER" \
+              --service "$ECS_SERVICE" \
+              --task-definition "$PREVIOUS_TASK" \
+              --query 'service.taskDefinition' \
+              --output text
+
+          fi
+
+          aws ecs wait services-stable \
+            --cluster "$ECS_CLUSTER" \
+            --services "$ECS_SERVICE"
+
+          RESTORED_TASK=$(aws ecs describe-services \
+            --cluster "$ECS_CLUSTER" \
+            --services "$ECS_SERVICE" \
+            --query 'services[0].taskDefinition' \
+            --output text)
+
+          test "$RESTORED_TASK" = "$PREVIOUS_TASK"
+
+          echo "Previous revision restored"
