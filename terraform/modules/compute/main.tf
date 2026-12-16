@@ -71,8 +71,22 @@ resource "aws_ecs_task_definition" "app" {
         retries     = 3
         startPeriod = 30
       }
+
+      logConfiguration = {
+        logDriver = "awslogs"
+
+        options = {
+          "awslogs-group"         = var.log_group_name
+          "awslogs-region"        = var.aws_region
+          "awslogs-stream-prefix" = "ecs"
+        }
+      }
     }
   ])
+
+  lifecycle {
+    create_before_destroy = true
+  }
 
   tags = {
     Name = "${var.name_prefix}-task"

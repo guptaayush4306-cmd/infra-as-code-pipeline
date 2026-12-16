@@ -61,3 +61,35 @@ variable "desired_count" {
   type        = number
   default     = 2
 }
+# ==========================================
+# Monitoring Configuration
+# ==========================================
+
+variable "log_retention_days" {
+  description = "CloudWatch log retention in days"
+  type        = number
+  default     = 7
+}
+
+
+# ==========================================
+# Auto Scaling Configuration
+# ==========================================
+
+variable "min_capacity" {
+  description = "Minimum ECS tasks"
+  type        = number
+  default     = 2
+}
+
+variable "max_capacity" {
+  description = "Maximum ECS tasks"
+  type        = number
+  default     = 6
+}
+
+variable "cpu_target" {
+  description = "Target CPU utilization"
+  type        = number
+  default     = 60
+}

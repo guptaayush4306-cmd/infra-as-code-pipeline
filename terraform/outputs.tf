@@ -94,3 +94,24 @@ output "nat_gateway_id" {
   description = "NAT Gateway ID"
   value       = module.networking.nat_gateway_id
 }
+output "cloudwatch_log_group" {
+  description = "CloudWatch Log Group Name"
+  value       = module.monitoring.log_group_name
+}
+
+output "cloudwatch_log_group_arn" {
+  description = "CloudWatch Log Group ARN"
+  value       = module.monitoring.log_group_arn
+}
+
+output "autoscaling_min_capacity" {
+  value = var.min_capacity
+}
+
+output "autoscaling_max_capacity" {
+  value = var.max_capacity
+}
+
+output "autoscaling_cpu_target" {
+  value = var.cpu_target
+}
