@@ -102,7 +102,8 @@ data "aws_iam_policy_document" "github_permissions" {
       "ecr:UploadLayerPart",
       "ecr:CompleteLayerUpload",
       "ecr:PutImage",
-      "ecr:DescribeImages"
+      "ecr:DescribeImages",
+      "ecr:ListImages"
     ]
 
     resources = [
@@ -111,14 +112,27 @@ data "aws_iam_policy_document" "github_permissions" {
   }
 
 
-  # ECS Task Definition Permissions
+  # Read ECS Task Definitions
 
   statement {
-    sid    = "ECSTaskDefinition"
+    sid    = "DescribeECSTaskDefinition"
     effect = "Allow"
 
     actions = [
-      "ecs:DescribeTaskDefinition",
+      "ecs:DescribeTaskDefinition"
+    ]
+
+    resources = ["*"]
+  }
+
+
+  # Register ECS Task Definitions
+
+  statement {
+    sid    = "RegisterECSTaskDefinition"
+    effect = "Allow"
+
+    actions = [
       "ecs:RegisterTaskDefinition"
     ]
 
