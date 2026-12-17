@@ -599,3 +599,149 @@ jobs:
             exit 1
 
           }
+
+          trap rollback EXIT
+
+          echo "Starting ECS deployment"
+
+          echo "Previous task: $OLD_TASK"
+          echo "New task: $NEW_TASK"
+
+          update_service "$NEW_TASK"
+
+          echo "Waiting for ECS deployment"
+
+          DEADLINE=$((SECONDS + 240))
+
+          while (( SECONDS < DEADLINE )); do
+
+            CURRENT=$(get_service)
+
+            STATE=$(jq -r \
+              --arg REV "$NEW_TASK" \
+              '
+              .deployments[]
+              | select(
+                  .status == "PRIMARY"
+                  and .taskDefinition == $REV
+                )
+              | .rolloutState
+              ' <<< "$CURRENT")
+
+            echo "Current deployment state: $STATE"
+
+            if [[ "$STATE" == "FAILED" ]]; then
+
+              echo "ECS deployment failed"
+              exit 1
+
+            fi
+
+            if [[ "$STATE" == "COMPLETED" ]]; then
+
+              echo "Checking running task count"
+
+              if jq -e \
+                '.runningCount == .desiredCount
+                and .desiredCount > 0' \
+                <<< "$CURRENT"; then
+
+                echo "Checking application health"
+
+                if curl -fsS --max-time 5 "$URL/health" \
+                  | jq -e '.status == "healthy"' &&
+
+                  curl -fsS --max-time 5 "$URL/version" \
+                  | jq -e \
+                    --arg SHA "$GITHUB_SHA" \
+                    --arg STAGE "$STAGE" \
+                    '
+                    .version == $SHA
+                    and .environment == $STAGE
+                    '; then
+
+                  trap - EXIT
+
+                  echo "Deployment completed successfully"
+
+                  echo "Environment: $STAGE" \
+                    >> "$GITHUB_STEP_SUMMARY"
+
+                  echo "Image: $IMAGE" \
+                    >> "$GITHUB_STEP_SUMMARY"
+
+                  echo "Application URL: $URL" \
+                    >> "$GITHUB_STEP_SUMMARY"
+
+                  echo "Deployment successful" \
+                    >> "$GITHUB_STEP_SUMMARY"
+
+                  exit 0
+
+                fi
+
+              fi
+
+            fi
+
+            sleep 8
+
+          done
+
+          echo "Deployment verification timed out"
+
+          exit 1
+
+  # ============================================
+  # JOB 6 - STAGING DEPLOYMENT
+  # ============================================
+
+  staging:
+    name: Deploy to Staging
+
+    needs: build
+
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor == github.repository_owner &&
+      github.event.pull_request.user.login == github.repository_owner
+
+    environment: staging
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    concurrency: cloudshop-staging
+
+    permissions: *deploy_permissions
+
+    env:
+      STAGE: staging
+
+    steps: *deploy_steps
+
+  # ============================================
+  # JOB 7 - PRODUCTION DEPLOYMENT
+  # ============================================
+
+  production:
+    name: Deploy to Production
+
+    needs: dev
+
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    environment: production
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    concurrency: cloudshop-prod
+
+    permissions: *deploy_permissions
+
+    env:
+      STAGE: prod
+
+    steps: *deploy_steps
