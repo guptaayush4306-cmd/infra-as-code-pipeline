@@ -16,75 +16,74 @@ permissions:
 
 env:
   AWS_REGION: ap-south-1
-  ECR_REPOSITORY: cloudshop-dev-api
-  IMAGE_NAME: cloudshop-api
+  AWS_PAGER: ""
+  AWS_MAX_ATTEMPTS: "2"
 
 jobs:
 
-  # ==========================================
-  # JOB 1 - Terraform Validation
-  # ==========================================
+  # ============================================
+  # JOB 1 - TERRAFORM VALIDATION
+  # ============================================
 
-  terraform-validation:
+  terraform:
     name: Terraform Validation
     runs-on: ubuntu-latest
 
+    defaults:
+      run:
+        working-directory: terraform
+
     steps:
-      - name: Checkout Repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v3
         with:
-          terraform_version: "1.11.4"
+          terraform_version: 1.11.4
 
-      - name: Terraform Format Check
+      - name: Terraform formatting check
         run: terraform fmt -check -recursive
-        working-directory: terraform
 
-      - name: Terraform Init
-        run: terraform init -backend=false
-        working-directory: terraform
+      - name: Terraform initialization
+        run: terraform init -backend=false -input=false
 
-      - name: Terraform Validate
+      - name: Terraform validation
         run: terraform validate
-        working-directory: terraform
 
+  # ============================================
+  # JOB 2 - TERRAFORM LINTING
+  # ============================================
 
-  # ==========================================
-  # JOB 2 - Terraform Linting
-  # ==========================================
-
-  terraform-lint:
+  lint:
     name: Terraform Linting
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout Repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Setup TFLint
         uses: terraform-linters/setup-tflint@v6
 
       - name: Initialize TFLint
-        run: tflint --init
         working-directory: terraform
+        run: tflint --init
 
       - name: Run TFLint
-        run: tflint --recursive
         working-directory: terraform
+        run: tflint --recursive
 
+  # ============================================
+  # JOB 3 - FASTAPI APPLICATION TESTING
+  # ============================================
 
-  # ==========================================
-  # JOB 3 - Application Testing
-  # ==========================================
-
-  application-test:
+  pytest:
     name: FastAPI Application Testing
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout Repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Setup Python
@@ -92,371 +91,609 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install Dependencies
+      - name: Install dependencies
+        working-directory: app
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements-dev.txt
-        working-directory: app
 
-      - name: Run Pytest
+      - name: Run application tests
+        working-directory: app
         run: python -m pytest -v
-        working-directory: app
 
+  # ============================================
+  # JOB 4 - DOCKER BUILD AND HEALTH CHECK
+  # ============================================
 
-  # ==========================================
-  # JOB 4 - Docker Build and Testing
-  # ==========================================
-
-  docker-build:
+  build:
     name: Docker Build and Health Check
-    runs-on: ubuntu-latest
 
     needs:
-      - terraform-validation
-      - terraform-lint
-      - application-test
+      - terraform
+      - lint
+      - pytest
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
-      - name: Checkout Repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build Docker Image
+      - name: Build Docker image
         run: |
-          docker build \
-            -t "$IMAGE_NAME:$GITHUB_SHA" \
-            ./app
+          docker build -t cloudshop:test ./app
 
-      - name: Run Docker Container
+      - name: Start application container
         run: |
           docker run -d \
-            --name cloudshop-test \
+            --name api \
             -p 127.0.0.1:8000:8000 \
-            "$IMAGE_NAME:$GITHUB_SHA"
+            cloudshop:test
 
-      - name: Application Health Check
+      - name: Check container status
         run: |
-          for i in {1..15}; do
-            if curl -fsS http://localhost:8000/health; then
-              echo "Application is healthy"
-              exit 0
+          docker ps -a
+
+      - name: Wait for application readiness
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          for i in {1..30}; do
+
+            echo "Health check attempt $i/30"
+
+            if [ "$(docker inspect -f '{{.State.Running}}' api)" != "true" ]; then
+              echo "Container stopped unexpectedly"
+              docker logs api
+              exit 1
             fi
 
-            echo "Waiting for application startup..."
+            if curl -fsS --max-time 3 \
+              http://127.0.0.1:8000/health \
+              | jq -e '.status == "healthy"'; then
+
+              echo "Application is healthy"
+              exit 0
+
+            fi
+
             sleep 2
+
           done
 
-          docker logs cloudshop-test
+          echo "Application failed to become healthy"
           exit 1
 
-      - name: Verify Products Endpoint
-        run: curl -fsS http://localhost:8000/products
-
-      - name: Save Tested Docker Image
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Test application endpoints
         run: |
-          docker save "$IMAGE_NAME:$GITHUB_SHA" \
-            -o cloudshop-image.tar
+          echo "Testing health endpoint"
+          curl -fsS http://127.0.0.1:8000/health
 
-      - name: Upload Docker Image Artifact
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+          echo "Testing version endpoint"
+          curl -fsS http://127.0.0.1:8000/version
+
+          echo "Testing products endpoint"
+          curl -fsS http://127.0.0.1:8000/products
+
+      - name: Save Docker image
+        run: |
+          docker save -o image.tar cloudshop:test
+
+      - name: Upload Docker artifact
         uses: actions/upload-artifact@v4
         with:
-          name: cloudshop-image
-          path: cloudshop-image.tar
-          retention-days: 1
+          name: tested-image
+          path: image.tar
+          retention-days: 7
+          overwrite: true
 
-      - name: Cleanup Container
+      - name: Display container logs
         if: always()
-        run: docker rm -f cloudshop-test || true
+        run: |
+          docker logs api || true
 
+      - name: Cleanup container
+        if: always()
+        run: |
+          docker rm -f api || true
 
-  # ==========================================
-  # JOB 5 - AWS OIDC and ECR Push
-  # ==========================================
+  # ============================================
+  # JOB 5 - DEVELOPMENT DEPLOYMENT
+  # ============================================
 
-  ecr-push:
-    name: AWS Authentication and ECR Push
+  dev:
+    name: Deploy to Development
+
+    needs: build
+
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
-    needs: docker-build
+    concurrency: cloudshop-dev
 
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-
-    permissions:
-      id-token: write
+    permissions: &deploy_permissions
       contents: read
+      id-token: write
 
-    outputs:
-      image_uri: ${{ steps.push-image.outputs.image_uri }}
+    env:
+      STAGE: dev
 
-    steps:
-      - name: Download Tested Docker Image
+    steps: &deploy_steps
+
+      # Download the tested Docker image
+
+      - name: Download Docker artifact
         uses: actions/download-artifact@v4
         with:
-          name: cloudshop-image
+          name: tested-image
 
-      - name: Load Docker Image
-        run: docker load -i cloudshop-image.tar
+      # Configure environment-specific variables
 
-      - name: Configure AWS Credentials using OIDC
+      - name: Configure deployment environment
+        shell: bash
+
+        env:
+          CLUSTER: ${{ vars.ECS_CLUSTER }}
+          SERVICE: ${{ vars.ECS_SERVICE }}
+          REPO: ${{ vars.ECR_REPOSITORY }}
+          CONTAINER: ${{ vars.CONTAINER_NAME }}
+          URL: ${{ vars.APP_URL }}
+          ROLE: ${{ vars.AWS_ROLE_ARN }}
+
+        run: |
+          set -euo pipefail
+
+          PREFIX="cloudshop-$STAGE"
+
+          if [[ "$STAGE" == "dev" ]]; then
+
+            CLUSTER="cloudshop-dev-cluster"
+            SERVICE="cloudshop-dev-service"
+            REPO="cloudshop-dev-api"
+            CONTAINER="cloudshop-dev-container"
+            URL="http://cloudshop-dev-alb-1701824832.ap-south-1.elb.amazonaws.com"
+
+          fi
+
+          echo "Validating deployment configuration"
+
+          EXPECTED_ROLE="arn:aws:iam::910965283858:role/$PREFIX-github-actions-role"
+
+          if [[ "$ROLE" != "$EXPECTED_ROLE" ]]; then
+            echo "Incorrect AWS_ROLE_ARN for $STAGE"
+            exit 1
+          fi
+
+          if [[ "$CLUSTER" != "$PREFIX-cluster" ]]; then
+            echo "Incorrect ECS cluster"
+            exit 1
+          fi
+
+          if [[ "$SERVICE" != "$PREFIX-service" ]]; then
+            echo "Incorrect ECS service"
+            exit 1
+          fi
+
+          if [[ "$REPO" != "$PREFIX-api" ]]; then
+            echo "Incorrect ECR repository"
+            exit 1
+          fi
+
+          if [[ "$CONTAINER" != "$PREFIX-container" ]]; then
+            echo "Incorrect container name"
+            exit 1
+          fi
+
+          if [[ ! "$URL" =~ ^http://cloudshop-$STAGE-alb-[0-9]+\.ap-south-1\.elb\.amazonaws\.com/?$ ]]; then
+            echo "Incorrect application URL"
+            exit 1
+          fi
+
+          echo "CLUSTER=$CLUSTER" >> "$GITHUB_ENV"
+          echo "SERVICE=$SERVICE" >> "$GITHUB_ENV"
+          echo "REPO=$REPO" >> "$GITHUB_ENV"
+          echo "CONTAINER=$CONTAINER" >> "$GITHUB_ENV"
+          echo "URL=${URL%/}" >> "$GITHUB_ENV"
+
+          echo "Deployment environment: $STAGE"
+          echo "ECS cluster: $CLUSTER"
+          echo "ECS service: $SERVICE"
+          echo "ECR repository: $REPO"
+
+      # Load Docker image
+
+      - name: Load tested Docker image
+        run: |
+          docker load -i image.tar
+          docker images
+
+      # AWS authentication using OIDC
+
+      - name: Authenticate with AWS using OIDC
         uses: aws-actions/configure-aws-credentials@v6.3.3
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
-          role-session-name: CloudShopGitHubActions
+          aws-region: ap-south-1
+          allowed-account-ids: "910965283858"
 
-      - name: Verify AWS Authentication
-        run: aws sts get-caller-identity
+      - name: Verify AWS authentication
+        run: |
+          aws sts get-caller-identity
+
+      # Amazon ECR authentication
 
       - name: Login to Amazon ECR
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2
 
-      - name: Tag and Push Docker Image
-        id: push-image
+      # Push Docker image to ECR
+
+      - name: Push Docker image to Amazon ECR
+        shell: bash
+
         env:
-          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+
         run: |
-          IMAGE_URI="$ECR_REGISTRY/$ECR_REPOSITORY:$GITHUB_SHA"
+          set -euo pipefail
 
-          docker tag "$IMAGE_NAME:$GITHUB_SHA" "$IMAGE_URI"
+          IMAGE="$REGISTRY/$REPO:$GITHUB_SHA"
 
-          EXISTING_TAG=$(aws ecr list-images \
-            --repository-name "$ECR_REPOSITORY" \
-            --query "imageIds[?imageTag=='$GITHUB_SHA'].imageTag" \
-            --output text 2>/dev/null || true)
+          echo "Docker image: $IMAGE"
 
-          if [ "$EXISTING_TAG" = "$GITHUB_SHA" ]; then
-            echo "Image tag already exists in ECR"
+          docker tag cloudshop:test "$IMAGE"
+
+          if aws ecr describe-images \
+            --repository-name "$REPO" \
+            --image-ids imageTag="$GITHUB_SHA" \
+            > /dev/null 2>error.log; then
+
+            echo "Image tag already exists"
+
+            EXPECTED_ID=$(docker image inspect cloudshop:test \
+              --format '{{.Id}}')
+
+            docker pull "$IMAGE"
+
+            EXISTING_ID=$(docker image inspect "$IMAGE" \
+              --format '{{.Id}}')
+
+            if [[ "$EXPECTED_ID" != "$EXISTING_ID" ]]; then
+              echo "Existing image differs from tested image"
+              exit 1
+            fi
+
+            echo "Existing image verified"
+
+          elif grep -q ImageNotFoundException error.log; then
+
+            echo "Pushing new image to ECR"
+            docker push "$IMAGE"
+
           else
-            docker push "$IMAGE_URI"
+
+            cat error.log
+            exit 1
+
           fi
 
-          echo "image_uri=$IMAGE_URI" >> "$GITHUB_OUTPUT"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
 
-      - name: Verify ECR Image
-        run: |
-          aws ecr describe-images \
-            --repository-name "$ECR_REPOSITORY" \
-            --image-ids imageTag="$GITHUB_SHA" \
-            --query 'imageDetails[0].[imageTags,imageDigest]' \
-            --output json
-              # ==========================================
-  # JOB 6 - Automatic ECS Deployment
-  # ==========================================
+      # Retrieve previous ECS task definition
 
-  ecs-deploy:
-    name: Deploy to ECS Fargate
-    runs-on: ubuntu-latest
-
-    needs: ecr-push
-
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-
-    permissions:
-      id-token: write
-      contents: read
-
-    concurrency:
-      group: cloudshop-dev-deployment
-      cancel-in-progress: false
-
-    env:
-      ECS_CLUSTER: cloudshop-dev-cluster
-      ECS_SERVICE: cloudshop-dev-service
-      CONTAINER_NAME: cloudshop-dev-container
-      IMAGE_URI: ${{ needs.ecr-push.outputs.image_uri }}
-
-    steps:
-
-      - name: Configure AWS Credentials
-        uses: aws-actions/configure-aws-credentials@v6.3.3
-        with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
-          role-session-name: CloudShopECSDeployment
-
-      - name: Verify AWS Authentication
-        run: aws sts get-caller-identity
-
-      - name: Get Current Task Definition
-        id: current-task
+      - name: Get current ECS task definition
+        shell: bash
         run: |
           set -euo pipefail
 
-          CURRENT_TASK=$(aws ecs describe-services \
-            --cluster "$ECS_CLUSTER" \
-            --services "$ECS_SERVICE" \
-            --query 'services[0].taskDefinition' \
-            --output text)
+          aws ecs describe-services \
+            --cluster "$CLUSTER" \
+            --services "$SERVICE" \
+            --output json > service.json
 
-          test "$CURRENT_TASK" != "None"
+          OLD_TASK=$(jq -er '
+            .services[0]
+            | select(.deployments | length == 1)
+            | select(.deployments[0].rolloutState == "COMPLETED")
+            | .taskDefinition
+          ' service.json)
 
-          echo "Current revision: $CURRENT_TASK"
+          echo "Current task definition: $OLD_TASK"
 
-          echo "previous_task=$CURRENT_TASK" >> "$GITHUB_OUTPUT"
+          echo "OLD_TASK=$OLD_TASK" >> "$GITHUB_ENV"
 
           aws ecs describe-task-definition \
-            --task-definition "$CURRENT_TASK" \
+            --task-definition "$OLD_TASK" \
             --query taskDefinition \
-            --output json > task-definition.json
+            --output json > current-task.json
 
-      - name: Update Docker Image and Application Version
+      # Update Docker image and application version
+
+      - name: Prepare new ECS task definition
+        shell: bash
         run: |
           set -euo pipefail
 
-          test -n "$IMAGE_URI"
-
-          jq -e --arg NAME "$CONTAINER_NAME" \
-            'any(.containerDefinitions[]; .name == $NAME)' \
-            task-definition.json
-
-          jq \
-            --arg IMAGE "$IMAGE_URI" \
+          jq -e \
+            --arg NAME "$CONTAINER" \
+            --arg IMAGE "$IMAGE" \
             --arg VERSION "$GITHUB_SHA" \
-            --arg NAME "$CONTAINER_NAME" \
             '
-            .containerDefinitions |= map(
-              if .name == $NAME then
-                .image = $IMAGE |
-                .environment = (
-                  ((.environment // []) |
-                  map(select(.name != "APP_VERSION"))) +
-                  [{"name":"APP_VERSION","value":$VERSION}]
-                )
-              else
-                .
-              end
-            )
-            |
-            del(
-              .taskDefinitionArn,
-              .revision,
-              .status,
-              .requiresAttributes,
-              .compatibilities,
-              .registeredAt,
-              .registeredBy,
-              .deregisteredAt
-            )
-            ' task-definition.json > new-task-definition.json
+            select(any(.containerDefinitions[]; .name == $NAME))
 
-      - name: Register New Task Definition
-        id: register-task
+            | del(
+                .taskDefinitionArn,
+                .revision,
+                .status,
+                .requiresAttributes,
+                .compatibilities,
+                .registeredAt,
+                .registeredBy,
+                .deregisteredAt
+              )
+
+            | (.containerDefinitions[]
+              | select(.name == $NAME)) |=
+
+              (
+                .image = $IMAGE
+
+                | .environment = (
+                    (.environment // []
+                    | map(select(.name != "APP_VERSION")))
+
+                    + [{
+                        name: "APP_VERSION",
+                        value: $VERSION
+                      }]
+                  )
+              )
+            ' current-task.json > new-task.json
+
+          echo "New task definition prepared successfully"
+
+      # Register new ECS task definition
+
+      - name: Register new task definition
+        shell: bash
         run: |
           set -euo pipefail
 
           NEW_TASK=$(aws ecs register-task-definition \
-            --cli-input-json file://new-task-definition.json \
-            --query 'taskDefinition.taskDefinitionArn' \
+            --cli-input-json file://new-task.json \
+            --query taskDefinition.taskDefinitionArn \
             --output text)
 
-          echo "New revision: $NEW_TASK"
+          echo "New task definition: $NEW_TASK"
 
-          echo "new_task=$NEW_TASK" >> "$GITHUB_OUTPUT"
+          echo "NEW_TASK=$NEW_TASK" >> "$GITHUB_ENV"
 
-      - name: Update ECS Service
-        id: update-service
-        env:
-          NEW_TASK: ${{ steps.register-task.outputs.new_task }}
-        run: |
-          aws ecs update-service \
-            --cluster "$ECS_CLUSTER" \
-            --service "$ECS_SERVICE" \
-            --task-definition "$NEW_TASK" \
-            --query 'service.taskDefinition' \
-            --output text
+      # ECS deployment and automatic rollback
 
-      - name: Verify Deployment
-        id: verify-deployment
-        env:
-          NEW_TASK: ${{ steps.register-task.outputs.new_task }}
+      - name: Deploy to ECS and verify application
+        shell: bash
         run: |
           set -euo pipefail
 
-          for attempt in {1..30}; do
+          get_service() {
 
-            SERVICE=$(aws ecs describe-services \
-              --cluster "$ECS_CLUSTER" \
-              --services "$ECS_SERVICE" \
-              --query 'services[0]' \
-              --output json)
+            aws ecs describe-services \
+              --cluster "$CLUSTER" \
+              --services "$SERVICE" \
+              --output json \
+              | jq -e '.services[0]'
 
-            ACTIVE_TASK=$(echo "$SERVICE" | jq -r '.taskDefinition')
+          }
 
-            ROLLOUT=$(echo "$SERVICE" | jq -r \
-              '.deployments[] | select(.status=="PRIMARY") | .rolloutState')
+          update_service() {
 
-            RUNNING=$(echo "$SERVICE" | jq -r '.runningCount')
-            DESIRED=$(echo "$SERVICE" | jq -r '.desiredCount')
+            aws ecs update-service \
+              --cluster "$CLUSTER" \
+              --service "$SERVICE" \
+              --task-definition "$1" \
+              --query service.taskDefinition \
+              --output text
 
-            echo "Attempt: $attempt"
-            echo "Running: $RUNNING / $DESIRED"
-            echo "Rollout: $ROLLOUT"
+          }
 
-            if [ "$ACTIVE_TASK" != "$NEW_TASK" ]; then
-              echo "ECS is no longer targeting the new revision"
+          rollback() {
+
+            trap - EXIT
+
+            echo "::error::Deployment failed"
+            echo "Checking current ECS revision"
+
+            ACTIVE_TASK=$(get_service | jq -er '.taskDefinition')
+
+            if [[ "$ACTIVE_TASK" == "$NEW_TASK" ]]; then
+
+              echo "Initiating automatic rollback"
+
+              update_service "$OLD_TASK"
+
+            elif [[ "$ACTIVE_TASK" == "$OLD_TASK" ]]; then
+
+              echo "Previous task definition is already active"
+
+            else
+
+              echo "Another deployment is active"
+              echo "Skipping rollback to avoid overwriting it"
               exit 1
+
             fi
 
-            if [ "$ROLLOUT" = "FAILED" ]; then
-              echo "Deployment failed"
+            echo "Waiting for rollback to complete"
+
+            aws ecs wait services-stable \
+              --cluster "$CLUSTER" \
+              --services "$SERVICE"
+
+            get_service | jq -e \
+              --arg OLD "$OLD_TASK" \
+              '
+              .taskDefinition == $OLD
+              and .deployments[0].rolloutState == "COMPLETED"
+              '
+
+            curl -fsS --max-time 10 "$URL/health" \
+              | jq -e '.status == "healthy"'
+
+            echo "Rollback completed successfully"
+
+            echo "Deployment failed. Previous revision restored." \
+              >> "$GITHUB_STEP_SUMMARY"
+
+            exit 1
+
+          }
+
+          trap rollback EXIT
+
+          echo "Starting ECS deployment"
+
+          echo "Previous task: $OLD_TASK"
+          echo "New task: $NEW_TASK"
+
+          update_service "$NEW_TASK"
+
+          echo "Waiting for ECS deployment"
+
+          DEADLINE=$((SECONDS + 240))
+
+          while (( SECONDS < DEADLINE )); do
+
+            CURRENT=$(get_service)
+
+            STATE=$(jq -r \
+              --arg REV "$NEW_TASK" \
+              '
+              .deployments[]
+              | select(
+                  .status == "PRIMARY"
+                  and .taskDefinition == $REV
+                )
+              | .rolloutState
+              ' <<< "$CURRENT")
+
+            echo "Current deployment state: $STATE"
+
+            if [[ "$STATE" == "FAILED" ]]; then
+
+              echo "ECS deployment failed"
               exit 1
-            fi
-
-            if [ "$ROLLOUT" = "COMPLETED" ] &&
-               [ "$RUNNING" = "$DESIRED" ] &&
-               [ "$RUNNING" -gt 0 ]; then
-
-              echo "Deployment successful"
-              exit 0
 
             fi
 
-            sleep 10
+            if [[ "$STATE" == "COMPLETED" ]]; then
+
+              echo "Checking running task count"
+
+              if jq -e \
+                '.runningCount == .desiredCount
+                and .desiredCount > 0' \
+                <<< "$CURRENT"; then
+
+                echo "Checking application health"
+
+                if curl -fsS --max-time 5 "$URL/health" \
+                  | jq -e '.status == "healthy"' &&
+
+                  curl -fsS --max-time 5 "$URL/version" \
+                  | jq -e \
+                    --arg SHA "$GITHUB_SHA" \
+                    --arg STAGE "$STAGE" \
+                    '
+                    .version == $SHA
+                    and .environment == $STAGE
+                    '; then
+
+                  trap - EXIT
+
+                  echo "Deployment completed successfully"
+
+                  echo "Environment: $STAGE" \
+                    >> "$GITHUB_STEP_SUMMARY"
+
+                  echo "Image: $IMAGE" \
+                    >> "$GITHUB_STEP_SUMMARY"
+
+                  echo "Application URL: $URL" \
+                    >> "$GITHUB_STEP_SUMMARY"
+
+                  echo "Deployment successful" \
+                    >> "$GITHUB_STEP_SUMMARY"
+
+                  exit 0
+
+                fi
+
+              fi
+
+            fi
+
+            sleep 8
 
           done
 
           echo "Deployment verification timed out"
+
           exit 1
 
-      - name: Rollback Failed Deployment
-        if: failure() && steps.update-service.outcome == 'success'
-        env:
-          PREVIOUS_TASK: ${{ steps.current-task.outputs.previous_task }}
-          NEW_TASK: ${{ steps.register-task.outputs.new_task }}
-        run: |
-          set -euo pipefail
+  # ============================================
+  # JOB 6 - STAGING DEPLOYMENT
+  # ============================================
 
-          ACTIVE_TASK=$(aws ecs describe-services \
-            --cluster "$ECS_CLUSTER" \
-            --services "$ECS_SERVICE" \
-            --query 'services[0].taskDefinition' \
-            --output text)
+  staging:
+    name: Deploy to Staging
 
-          if [ "$ACTIVE_TASK" = "$NEW_TASK" ]; then
+    needs: build
 
-            echo "Restoring previous task definition"
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor == github.repository_owner &&
+      github.event.pull_request.user.login == github.repository_owner
 
-            aws ecs update-service \
-              --cluster "$ECS_CLUSTER" \
-              --service "$ECS_SERVICE" \
-              --task-definition "$PREVIOUS_TASK" \
-              --query 'service.taskDefinition' \
-              --output text
+    environment: staging
 
-          fi
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
 
-          aws ecs wait services-stable \
-            --cluster "$ECS_CLUSTER" \
-            --services "$ECS_SERVICE"
+    concurrency: cloudshop-staging
 
-          RESTORED_TASK=$(aws ecs describe-services \
-            --cluster "$ECS_CLUSTER" \
-            --services "$ECS_SERVICE" \
-            --query 'services[0].taskDefinition' \
-            --output text)
+    permissions: *deploy_permissions
 
-          test "$RESTORED_TASK" = "$PREVIOUS_TASK"
+    env:
+      STAGE: staging
 
-          echo "Previous revision restored"
+    steps: *deploy_steps
+
+  # ============================================
+  # JOB 7 - PRODUCTION DEPLOYMENT
+  # ============================================
+
+  production:
+    name: Deploy to Production
+
+    needs: dev
+
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    environment: production
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    concurrency: cloudshop-prod
+
+    permissions: *deploy_permissions
+
+    env:
+      STAGE: prod
+
+    steps: *deploy_steps

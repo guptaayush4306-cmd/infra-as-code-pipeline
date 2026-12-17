@@ -1,5 +1,22 @@
 # ==========================================
-# 1. Existing GitHub OIDC Provider
+# 1. GitHub Repository Configuration
+# ==========================================
+
+locals {
+  github_repository = "guptaayush4306-cmd@234567329/infra-as-code-pipeline@1497372400"
+
+  github_oidc_subjects = {
+    cloudshop-dev = "repo:${local.github_repository}:ref:refs/heads/main"
+
+    cloudshop-staging = "repo:${local.github_repository}:environment:staging"
+
+    cloudshop-prod = "repo:${local.github_repository}:environment:production"
+  }
+}
+
+
+# ==========================================
+# 2. Existing GitHub OIDC Provider
 # ==========================================
 
 data "aws_iam_openid_connect_provider" "github" {
@@ -8,7 +25,7 @@ data "aws_iam_openid_connect_provider" "github" {
 
 
 # ==========================================
-# 2. GitHub Actions Trust Policy
+# 3. GitHub Actions IAM Trust Policy
 # ==========================================
 
 data "aws_iam_policy_document" "github_assume_role" {
@@ -28,6 +45,8 @@ data "aws_iam_policy_document" "github_assume_role" {
       ]
     }
 
+    # Verify AWS STS audience
+
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:aud"
@@ -37,12 +56,14 @@ data "aws_iam_policy_document" "github_assume_role" {
       ]
     }
 
+    # Verify GitHub repository and environment
+
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
 
       values = [
-        "repo:guptaayush4306-cmd@234567329/infra-as-code-pipeline@1497372400:ref:refs/heads/main"
+        local.github_oidc_subjects[var.name_prefix]
       ]
     }
   }
@@ -50,11 +71,11 @@ data "aws_iam_policy_document" "github_assume_role" {
 
 
 # ==========================================
-# 3. GitHub Actions IAM Role
+# 4. GitHub Actions IAM Role
 # ==========================================
 
 resource "aws_iam_role" "github_actions" {
-  count = var.name_prefix == "cloudshop-dev" ? 1 : 0
+  count = contains(keys(local.github_oidc_subjects), var.name_prefix) ? 1 : 0
 
   name = "${var.name_prefix}-github-actions-role"
 
@@ -69,12 +90,14 @@ resource "aws_iam_role" "github_actions" {
 
 
 # ==========================================
-# 4. GitHub Actions Permission Policy
+# 5. GitHub Actions Permission Policy
 # ==========================================
 
 data "aws_iam_policy_document" "github_permissions" {
 
+  # ------------------------------------------
   # ECR Authentication
+  # ------------------------------------------
 
   statement {
     sid    = "ECRAuthentication"
@@ -88,7 +111,9 @@ data "aws_iam_policy_document" "github_permissions" {
   }
 
 
-  # Push Docker Images to ECR
+  # ------------------------------------------
+  # ECR Image Push and Pull
+  # ------------------------------------------
 
   statement {
     sid    = "ECRImagePush"
@@ -112,7 +137,9 @@ data "aws_iam_policy_document" "github_permissions" {
   }
 
 
+  # ------------------------------------------
   # Read ECS Task Definitions
+  # ------------------------------------------
 
   statement {
     sid    = "DescribeECSTaskDefinition"
@@ -126,7 +153,9 @@ data "aws_iam_policy_document" "github_permissions" {
   }
 
 
+  # ------------------------------------------
   # Register ECS Task Definitions
+  # ------------------------------------------
 
   statement {
     sid    = "RegisterECSTaskDefinition"
@@ -142,7 +171,9 @@ data "aws_iam_policy_document" "github_permissions" {
   }
 
 
+  # ------------------------------------------
   # ECS Service Deployment
+  # ------------------------------------------
 
   statement {
     sid    = "ECSDeployment"
@@ -159,7 +190,9 @@ data "aws_iam_policy_document" "github_permissions" {
   }
 
 
-  # Allow Passing Existing ECS IAM Roles
+  # ------------------------------------------
+  # Pass ECS IAM Roles
+  # ------------------------------------------
 
   statement {
     sid    = "PassECSRoles"
@@ -187,11 +220,11 @@ data "aws_iam_policy_document" "github_permissions" {
 
 
 # ==========================================
-# 5. Attach Inline IAM Policy
+# 6. Attach Inline IAM Policy
 # ==========================================
 
 resource "aws_iam_role_policy" "github_actions" {
-  count = var.name_prefix == "cloudshop-dev" ? 1 : 0
+  count = contains(keys(local.github_oidc_subjects), var.name_prefix) ? 1 : 0
 
   name = "${var.name_prefix}-github-actions-policy"
 
