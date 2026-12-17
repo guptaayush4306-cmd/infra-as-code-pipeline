@@ -599,7 +599,11 @@ jobs:
                 <<< "$CURRENT"; then
 
                 echo "Checking application health"
-
+                if [[ "$STAGE" == "staging" && "$GITHUB_HEAD_REF" == "test/automatic-rollback" ]]; then
+                 echo "Simulating staging health verification failure"
+                 echo "Rollback test started at $(date -u)"
+                exit 1
+                fi
                 if curl -fsS --max-time 5 "$URL/health" \
                   | jq -e '.status == "healthy"' &&
 
