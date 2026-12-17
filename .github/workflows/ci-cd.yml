@@ -500,200 +500,102 @@ jobs:
 
           }
 
-          rollback() {
+                    rollback() {
 
             trap - EXIT
 
             echo "::error::Deployment failed"
-            echo "Checking current ECS revision"
+            echo "Starting automatic rollback"
+
+            ROLLBACK_START=$(date +%s)
 
             ACTIVE_TASK=$(get_service | jq -er '.taskDefinition')
 
             if [[ "$ACTIVE_TASK" == "$NEW_TASK" ]]; then
 
-              echo "Initiating automatic rollback"
-
+              echo "Restoring previous task definition"
               update_service "$OLD_TASK"
 
             elif [[ "$ACTIVE_TASK" == "$OLD_TASK" ]]; then
 
-              echo "Previous task definition is already active"
+              echo "Previous task definition already active"
 
             else
 
               echo "Another deployment is active"
-              echo "Skipping rollback to avoid overwriting it"
               exit 1
 
             fi
 
-            echo "Waiting for rollback to complete"
+            echo "Waiting for rollback verification"
 
-            aws ecs wait services-stable \
-              --cluster "$CLUSTER" \
-              --services "$SERVICE"
+            VERIFIED=false
+            DEADLINE=$((SECONDS + 300))
 
-            get_service | jq -e \
-              --arg OLD "$OLD_TASK" \
-              '
-              .taskDefinition == $OLD
-              and .deployments[0].rolloutState == "COMPLETED"
-              '
+            while (( SECONDS < DEADLINE )); do
 
-            curl -fsS --max-time 10 "$URL/health" \
-              | jq -e '.status == "healthy"'
+              CURRENT=$(get_service)
 
-            echo "Rollback completed successfully"
+              echo "Checking ECS deployment status"
 
-            echo "Deployment failed. Previous revision restored." \
-              >> "$GITHUB_STEP_SUMMARY"
-
-            exit 1
-
-          }
-
-          trap rollback EXIT
-
-          echo "Starting ECS deployment"
-
-          echo "Previous task: $OLD_TASK"
-          echo "New task: $NEW_TASK"
-
-          update_service "$NEW_TASK"
-
-          echo "Waiting for ECS deployment"
-
-          DEADLINE=$((SECONDS + 240))
-
-          while (( SECONDS < DEADLINE )); do
-
-            CURRENT=$(get_service)
-
-            STATE=$(jq -r \
-              --arg REV "$NEW_TASK" \
-              '
-              .deployments[]
-              | select(
+              if jq -e --arg OLD "$OLD_TASK" '
+                .taskDefinition == $OLD
+                and .runningCount == .desiredCount
+                and .desiredCount > 0
+                and (.deployments | length == 1)
+                and any(
+                  .deployments[];
                   .status == "PRIMARY"
-                  and .taskDefinition == $REV
+                  and .taskDefinition == $OLD
+                  and .rolloutState == "COMPLETED"
                 )
-              | .rolloutState
-              ' <<< "$CURRENT")
+              ' <<< "$CURRENT"; then
 
-            echo "Current deployment state: $STATE"
-
-            if [[ "$STATE" == "FAILED" ]]; then
-
-              echo "ECS deployment failed"
-              exit 1
-
-            fi
-
-            if [[ "$STATE" == "COMPLETED" ]]; then
-
-              echo "Checking running task count"
-
-              if jq -e \
-                '.runningCount == .desiredCount
-                and .desiredCount > 0' \
-                <<< "$CURRENT"; then
-
-                echo "Checking application health"
+                echo "Previous task definition restored"
 
                 if curl -fsS --max-time 5 "$URL/health" \
-                  | jq -e '.status == "healthy"' &&
+                  | jq -e '.status == "healthy"'; then
 
-                  curl -fsS --max-time 5 "$URL/version" \
-                  | jq -e \
-                    --arg SHA "$GITHUB_SHA" \
-                    --arg STAGE "$STAGE" \
-                    '
-                    .version == $SHA
-                    and .environment == $STAGE
-                    '; then
-
-                  trap - EXIT
-
-                  echo "Deployment completed successfully"
-
-                  echo "Environment: $STAGE" \
-                    >> "$GITHUB_STEP_SUMMARY"
-
-                  echo "Image: $IMAGE" \
-                    >> "$GITHUB_STEP_SUMMARY"
-
-                  echo "Application URL: $URL" \
-                    >> "$GITHUB_STEP_SUMMARY"
-
-                  echo "Deployment successful" \
-                    >> "$GITHUB_STEP_SUMMARY"
-
-                  exit 0
+                  VERIFIED=true
+                  break
 
                 fi
 
               fi
 
+              sleep 5
+
+            done
+
+            ROLLBACK_END=$(date +%s)
+
+            RECOVERY_TIME=$((ROLLBACK_END - ROLLBACK_START))
+
+            if [[ "$VERIFIED" != "true" ]]; then
+
+              echo "::error::Rollback verification failed"
+
+              echo "Rollback verification failed after $RECOVERY_TIME seconds" \
+                >> "$GITHUB_STEP_SUMMARY"
+
+              exit 1
+
             fi
 
-            sleep 8
+            echo "Rollback completed successfully"
+            echo "Recovery time: $RECOVERY_TIME seconds"
 
-          done
+            {
+              echo "## Automatic Rollback Report"
+              echo ""
+              echo "- Environment: $STAGE"
+              echo "- Failed revision: $NEW_TASK"
+              echo "- Restored revision: $OLD_TASK"
+              echo "- Application health: Healthy"
+              echo "- Recovery time: $RECOVERY_TIME seconds"
+              echo "- Rollback status: Successful"
+            } >> "$GITHUB_STEP_SUMMARY"
 
-          echo "Deployment verification timed out"
+            exit 1
 
-          exit 1
-
-  # ============================================
-  # JOB 6 - STAGING DEPLOYMENT
-  # ============================================
-
-  staging:
-    name: Deploy to Staging
-
-    needs: build
-
-    if: >-
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.actor == github.repository_owner &&
-      github.event.pull_request.user.login == github.repository_owner
-
-    environment: staging
-
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-
-    concurrency: cloudshop-staging
-
-    permissions: *deploy_permissions
-
-    env:
-      STAGE: staging
-
-    steps: *deploy_steps
-
-  # ============================================
-  # JOB 7 - PRODUCTION DEPLOYMENT
-  # ============================================
-
-  production:
-    name: Deploy to Production
-
-    needs: dev
-
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-
-    environment: production
-
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-
-    concurrency: cloudshop-prod
-
-    permissions: *deploy_permissions
-
-    env:
-      STAGE: prod
-
-    steps: *deploy_steps
+          }
